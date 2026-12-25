@@ -46,10 +46,13 @@ def parse_executable(executable_io: io.BytesIO):
     This struct contains only the header part.
 
     Args:
-        executable: Raw binary executable
+        executable_io: Serialized executable positioned at the start of the stream.
 
     Returns:
         tuple: (ttir_mlir, ttnn_mlir, flatbuffer_binary)
+
+    Raises:
+        ValueError: The magic number, header, or section layout is invalid.
     """
 
     MAGIC_SIZE = 8
@@ -61,6 +64,10 @@ def parse_executable(executable_io: io.BytesIO):
         raise ValueError(f"Invalid magic number in extracted payload: {magic}")
 
     total_size = executable_io.getbuffer().nbytes
+    if total_size < HEADER_SIZE:
+        raise ValueError(
+            f"Truncated executable header: expected {HEADER_SIZE} bytes, got {total_size}"
+        )
 
     # Read offsets and sizes (6 * 8 bytes = 48 bytes)
     offset_ttir = int.from_bytes(executable_io.read(8), "little")
@@ -70,16 +77,25 @@ def parse_executable(executable_io: io.BytesIO):
     offset_flatbuffer = int.from_bytes(executable_io.read(8), "little")
     size_flatbuffer = int.from_bytes(executable_io.read(8), "little")
 
-    assert (
-        offset_ttir <= offset_ttnn <= offset_flatbuffer
-    ), "Unexpected order of sections in body"
-    assert offset_ttir + size_ttir <= offset_ttnn, "TTIR and TTNN segments overlap"
-    assert (
-        offset_ttnn + size_ttnn <= offset_flatbuffer
-    ), "TTNN and flatbuffer segments overlap"
-    assert (
-        offset_flatbuffer + size_flatbuffer <= total_size - HEADER_SIZE
-    ), "Flatbuffer segment exceeds executable size"
+    if not offset_ttir <= offset_ttnn <= offset_flatbuffer:
+        raise ValueError(
+            f"Unexpected order of sections in body: {offset_ttir=}, {offset_ttnn=}, {offset_flatbuffer=}"
+        )
+    if offset_ttir + size_ttir > offset_ttnn:
+        raise ValueError(
+            f"TTIR and TTNN segments overlap: TTIR ends at {offset_ttir + size_ttir}, "
+            f"TTNN starts at {offset_ttnn}"
+        )
+    if offset_ttnn + size_ttnn > offset_flatbuffer:
+        raise ValueError(
+            f"TTNN and flatbuffer segments overlap: TTNN ends at {offset_ttnn + size_ttnn}, "
+            f"flatbuffer starts at {offset_flatbuffer}"
+        )
+    if offset_flatbuffer + size_flatbuffer > total_size - HEADER_SIZE:
+        raise ValueError(
+            f"Flatbuffer segment exceeds executable size: ends at body offset "
+            f"{offset_flatbuffer + size_flatbuffer}, body size is {total_size - HEADER_SIZE}"
+        )
 
     executable_io.seek(HEADER_SIZE + offset_ttir)
     ttir_mlir = executable_io.read(size_ttir).decode("utf-8")
